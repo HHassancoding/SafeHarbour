@@ -1,0 +1,5 @@
+node_modules/
+dist/
+.reliefflow/
+.taste-skill/
+*.local
