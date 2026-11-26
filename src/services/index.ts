@@ -3,16 +3,18 @@ import {
   GRANT_POLICY, INELIGIBLE_INCIDENT_MESSAGE, ServiceError, validSituations, wholeCount,
 } from './policy.ts';
 import {
-  actors, addAudit, applicantWalletId, defaultDraft, householdKey, ledgerEntries, newFlag, persist,
+  actors, addAudit, applicantProfiles, applicantWalletId, defaultDraft, householdKey, ledgerEntries, newClaimFlag, persist,
   PROGRAMME_NAME, readStore, type Store, type StoredApplication,
 } from './store.ts';
 import type {
   ApplicationDraft, ApplicationView, Dashboard, FlagDecision, Incident, Payment, PaymentResult,
   Programme, ReceiptStatus, ReviewCheck, Role, VerificationInput,
 } from './types.ts';
+import { normalizeClaimEmail, normalizeClaimName, normalizeClaimPostcode, screenClaim } from './claim-screening.ts';
 
 export type * from './types.ts';
-export { actors, APPLICANT_ID, FIELD_OFFICER_ID, REVIEWER_ID, PROGRAMME_NAME, resetDemoData } from './store.ts';
+export type { ClaimSignal } from './claim-screening.ts';
+export { actors, applicantProfiles, APPLICANT_ID, GUEST_APPLICANT_ID, FIELD_OFFICER_ID, REVIEWER_ID, PROGRAMME_NAME, resetDemoData } from './store.ts';
 export {
   budgetPenceFromPounds, calculateVerifiedGrant, canOpenResponse, estimateApplication, formatGBP, GRANT_POLICY,
   INELIGIBLE_INCIDENT_MESSAGE, OPENABLE_SEVERITY_LEVELS, ServiceError, SITUATIONS,
@@ -21,7 +23,7 @@ export {
 function requireRole(actorId: string, ...roles: Role[]) {
   const actor = actors.find((candidate) => candidate.id === actorId);
   if (!actor || !roles.includes(actor.role)) {
-    throw new ServiceError('ROLE_NOT_ALLOWED', 'Switch to the demo role allowed to complete this action.');
+    throw new ServiceError('ROLE_NOT_ALLOWED', 'Switch to the role allowed to complete this action.');
   }
   return actor;
 }
@@ -58,6 +60,22 @@ function linkedPayment(state: Store, application: StoredApplication) {
     || (payment.incidentId === application.incidentId && payment.householdKey === application.householdKey));
 }
 
+const comparableText = (value: string) => value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('en-GB');
+
+function walletOwnerFor(application: StoredApplication) {
+  const profile = applicantProfiles.find(({ id }) => id === application.applicantId);
+  const matchesProfile = profile && normalizeClaimName(application.fullName) === normalizeClaimName(profile.name)
+    && normalizeClaimEmail(application.email) === normalizeClaimEmail(profile.email);
+  return matchesProfile ? profile.id : `claim-${application.id}`;
+}
+
+function walletBalanceFor(state: Store, application: StoredApplication, payment: Payment | null) {
+  const walletId = applicantWalletId(walletOwnerFor(application));
+  // Earlier guest payments were credited to one shared wallet. Show the claim's credit without rewriting its ledger.
+  if (payment && payment.destinationWalletId !== walletId) return payment.amountPence;
+  return state.wallets.find(({ id }) => id === walletId)?.balancePence ?? 0;
+}
+
 const statusMessages: Record<StoredApplication['status'], string> = {
   AWAITING_VISIT: 'A field officer will visit to confirm your details.',
   SITE_VERIFIED: 'Your site visit is complete. A reviewer will check your application.',
@@ -75,7 +93,7 @@ function applicationView(state: Store, application: StoredApplication): Applicat
   const receipt = payment ? state.receipts.find(({ paymentId }) => payment.id === paymentId) ?? null : null;
   return {
     ...application, estimate: estimateApplication(application), payment, receipt,
-    walletBalancePence: state.wallets.find(({ id }) => id === applicantWalletId(application.applicantId))?.balancePence ?? 0,
+    walletBalancePence: walletBalanceFor(state, application, payment),
     latestMessage: receipt?.status === 'PROBLEM_REPORTED'
       ? 'The charity has received your payment problem and will review it.'
       : statusMessages[application.status],
@@ -129,28 +147,26 @@ export function closeApplications(incidentId: string, actorId: string) {
 }
 
 const usableText = (value: unknown, max: number): value is string => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= max;
-const normalizedPostcode = (value: string) => value.replace(/\s/g, '').toUpperCase();
-const fullPostcode = (value: string) => /^[A-Z]{1,2}[0-9][A-Z0-9]?[0-9][A-Z]{2}$/.test(value);
+const normalizedPostcode = normalizeClaimPostcode;
+const fullPostcode = (value: string) => value.length >= 5 && value.length <= 7;
 const withinArea = (value: string, incident: Incident) => normalizedPostcode(value).slice(0, -3) === incident.postcodePrefix;
 const formattedPostcode = (value: string) => `${value.slice(0, -3)} ${value.slice(-3)}`;
 
-function demoEmail(value: string) {
-  const email = value.trim().toLowerCase();
-  return /^[^\s@]+@(?:[a-z\d-]+\.)+(?:example|test|invalid)$/.test(email)
-    || /^[^\s@]+@(?:[a-z\d-]+\.)*example\.(?:com|net|org)$/.test(email);
+function validEmail(value: string) {
+  return usableText(value, 160) && /^[a-z\d!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z\d!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z\d](?:[a-z\d-]*[a-z\d])?$/i.test(value.trim());
 }
 
 function validateStep(incident: Incident, draft: ApplicationDraft, step: number): Record<string, string> {
   const errors: Record<string, string> = {};
   if (step === 1) {
-    if (!usableText(draft.addressLine1, 160)) errors.addressLine1 = 'Enter the first line of your fictional address.';
-    if (!fullPostcode(normalizedPostcode(draft.postcode))) errors.postcode = `Enter a full demo postcode, for example ${incident.postcodePrefix} 0ZZ.`;
+    if (!usableText(draft.addressLine1, 160)) errors.addressLine1 = 'Enter the first line of your address.';
+    if (!fullPostcode(normalizedPostcode(draft.postcode))) errors.postcode = `Enter a full postcode, for example ${incident.postcodePrefix} 0ZZ.`;
     else if (!withinArea(draft.postcode, incident)) errors.postcode = 'This address is outside the area we’re currently supporting.';
   }
   if (step === 2) {
     if (!validSituations(draft.situationFlags)) errors.situationFlags = 'Select at least one option that describes what happened.';
     if (typeof draft.displacedDeclared !== 'boolean') errors.displacedDeclared = 'Tell us whether you are currently displaced.';
-    if (draft.displacedDeclared && !usableText(draft.currentLocation, 160)) errors.currentLocation = 'Enter where you are staying now, using a fictional location.';
+    if (draft.displacedDeclared && !usableText(draft.currentLocation, 160)) errors.currentLocation = 'Enter where you are staying now.';
   }
   if (step === 3) {
     if (!wholeCount(draft.adultsDeclared, 1)) errors.adultsDeclared = 'Enter a whole number from 1 to 10.';
@@ -161,8 +177,8 @@ function validateStep(incident: Incident, draft: ApplicationDraft, step: number)
     if (draft.livesAtAddress === false && !usableText(draft.linkNote, 500)) errors.linkNote = 'Explain your link to this address in 500 characters or fewer.';
   }
   if (step === 5) {
-    if (!usableText(draft.fullName, 100) || draft.fullName.trim().split(/\s+/).length < 2) errors.fullName = 'Enter a fictional first name and surname.';
-    if (!demoEmail(draft.email)) errors.email = 'Enter a fictional email, for example amira@safeharbor.example.';
+    if (!usableText(draft.fullName, 100)) errors.fullName = 'Enter your name using 100 characters or fewer.';
+    if (!validEmail(draft.email)) errors.email = 'Enter a valid email, for example name@example.com.';
     if (draft.notes.trim().length > 500) errors.notes = 'Keep notes to 500 characters or fewer.';
     if (draft.truthful !== true) errors.truthful = 'Confirm that the information is true to the best of your knowledge.';
     if (draft.visitConsent !== true) errors.visitConsent = 'Confirm that you understand a field officer may visit.';
@@ -185,7 +201,7 @@ export function getDraft(incidentId: string, actorId: string) {
   requireRole(actorId, 'APPLICANT');
   const state = readStore();
   incidentIn(state, incidentId);
-  return state.drafts[draftKey(incidentId, actorId)] ?? defaultDraft();
+  return state.drafts[draftKey(incidentId, actorId)] ?? defaultDraft(actorId);
 }
 
 export function saveDraft(incidentId: string, actorId: string, draft: ApplicationDraft) {
@@ -193,14 +209,12 @@ export function saveDraft(incidentId: string, actorId: string, draft: Applicatio
   const state = readStore();
   const incident = incidentIn(state, incidentId);
   if (incident.reliefStatus !== 'OPEN') throw new ServiceError('APPLICATIONS_NOT_OPEN', 'Support is not open for this area yet.');
-  state.drafts[draftKey(incidentId, actorId)] = { ...draft, email: demoEmail(draft.email) ? draft.email : '' };
+  state.drafts[draftKey(incidentId, actorId)] = { ...draft };
   persist(state);
 }
 
-function houseNumber(address: string) {
-  const primary = address.trim().toLowerCase();
-  return primary.match(/^(\d+[a-z]?)\b/)?.[1]
-    ?? primary.match(/^(?:flat|unit|apartment)\s*[a-z0-9-]+\s*[, ]+\s*(\d+[a-z]?)\b/)?.[1];
+function screenAgainstWorkspace(state: Store, facts: Parameters<typeof screenClaim<StoredApplication>>[0]) {
+  return screenClaim(facts, state.applications, new Set(state.payments.map(({ applicationId }) => applicationId)));
 }
 
 export function submitApplication(incidentId: string, actorId: string, draft: ApplicationDraft) {
@@ -213,13 +227,12 @@ export function submitApplication(incidentId: string, actorId: string, draft: Ap
   const addressLine1 = draft.addressLine1.trim();
   const postcode = formattedPostcode(normalizedPostcode(draft.postcode));
   const key = householdKey(addressLine1, postcode);
-  const active = state.applications.filter((application) => application.incidentId === incidentId && application.status !== 'REJECTED');
-  const duplicate = active.find((application) => application.householdKey === key);
+  const { duplicate, matches } = screenAgainstWorkspace(state, {
+    incidentId, addressLine1, postcode, householdKey: key, fullName: draft.fullName, email: draft.email,
+  });
   if (duplicate) throw new ServiceError('DUPLICATE_APPLICATION', `This household already has an application for this incident. Existing reference: ${duplicate.reference}.`, { reference: duplicate.reference });
 
-  const number = houseNumber(addressLine1);
-  const matches = number ? active.find((application) => application.postcode === postcode && houseNumber(application.addressLine1) === number) : undefined;
-  const flag = matches ? newFlag(matches) : null;
+  const flag = newClaimFlag(matches);
   const id = `APP-${state.nextApplication++}`;
   const application: StoredApplication = {
     id, reference: id, incidentId, applicantId: actorId, householdKey: key, addressLine1, postcode,
@@ -227,7 +240,7 @@ export function submitApplication(incidentId: string, actorId: string, draft: Ap
     currentLocation: draft.displacedDeclared ? draft.currentLocation.trim() : '', adultsDeclared: draft.adultsDeclared,
     childrenDeclared: draft.childrenDeclared, livesAtAddress: draft.livesAtAddress,
     linkNote: draft.livesAtAddress === false ? draft.linkNote.trim() : '', fullName: draft.fullName.trim(),
-    email: draft.email.trim().toLowerCase(), notes: draft.notes.trim(), truthful: true, visitConsent: true,
+    email: draft.email.trim(), notes: draft.notes.trim(), truthful: true, visitConsent: true,
     estimatePence: estimateApplication(draft).amountPence, status: flag ? 'FLAGGED' : 'AWAITING_VISIT',
     createdAt: new Date().toISOString(), flag, verification: null, approval: null, reason: null,
   };
@@ -236,28 +249,30 @@ export function submitApplication(incidentId: string, actorId: string, draft: Ap
   const context = { incidentId, applicationId: id, actorId, createdAt: application.createdAt };
   addAudit(state, { ...context, type: 'APPLICATION_SUBMITTED', description: 'Application submitted', details: { reference: id } });
   addAudit(state, { ...context, type: 'ESTIMATE_CALCULATED', description: `Estimate calculated: ${formatGBP(application.estimatePence)}`, details: { amountPence: application.estimatePence, policyVersion: GRANT_POLICY.version } });
-  if (flag) addAudit(state, { ...context, type: 'OVERLAP_FLAGGED', description: 'Potential overlap flagged', details: { matchedReference: flag.matchedReference, reason: flag.reason } });
+  if (flag) addAudit(state, { ...context, type: 'OVERLAP_FLAGGED', description: 'Potential overlap flagged', details: { matchedReference: flag.matchedReference, matches: flag.matches, reason: flag.reason } });
   persist(state);
   return applicationView(state, application);
 }
 
-const surnameOf = (value: string) => value.trim().replace(/\s*\(demo\)$/i, '').split(/\s+/).at(-1)?.toLocaleLowerCase('en-GB');
+const surnameOf = (value: string) => comparableText(value.replace(/\s*\(demo\)$/i, '')).split(/\s+/).at(-1);
+const surnameMatches = (application: StoredApplication, surname: string | undefined) => Boolean(surname?.trim() && surnameOf(application.fullName) === comparableText(surname));
 
 export function trackApplication(reference: string, surname: string, actorId: string) {
   requireRole(actorId, 'APPLICANT');
   const state = readStore();
   const target = reference.trim().toUpperCase();
-  const name = surname.trim().toLocaleLowerCase('en-GB');
-  const application = state.applications.find((entry) => entry.reference === target && entry.applicantId === actorId && surnameOf(entry.fullName) === name);
-  if (!application) throw new ServiceError('APPLICATION_NOT_FOUND', 'We could not find a demo application with that reference and surname. Check both and try again.');
+  const application = state.applications.find((entry) => entry.reference === target && entry.applicantId === actorId && surnameMatches(entry, surname));
+  if (!application) throw new ServiceError('APPLICATION_NOT_FOUND', 'We could not find an application with that reference and surname. Check both and try again.');
   return applicationView(state, application);
 }
 
-export function getApplication(applicationId: string, actorId: string) {
+export function getApplication(applicationId: string, actorId: string, surname?: string) {
   const actor = requireRole(actorId, 'APPLICANT', 'FIELD_OFFICER', 'REVIEWER');
   const state = readStore();
   const application = applicationIn(state, applicationId);
-  if (actor.role === 'APPLICANT' && application.applicantId !== actorId) throw new ServiceError('APPLICATION_NOT_FOUND', 'This application could not be found.');
+  if (actor.role === 'APPLICANT' && (application.applicantId !== actorId || (walletOwnerFor(application) !== actorId && !surnameMatches(application, surname)))) {
+    throw new ServiceError('APPLICATION_NOT_FOUND', 'This application could not be found.');
+  }
   return applicationView(state, application);
 }
 
@@ -332,8 +347,7 @@ function checksFor(state: Store, application: StoredApplication): ReviewCheck[] 
   const programme = programmeFor(state, incident);
   const verified = application.verification;
   const amountPence = verified ? calculateVerifiedGrant(verified).amountPence : 0;
-  const duplicateClaim = state.applications.some((other) => other.id !== application.id && other.incidentId === application.incidentId
-    && other.householdKey === application.householdKey && other.status !== 'REJECTED');
+  const { duplicate: duplicateClaim } = screenAgainstWorkspace(state, application);
   const priorPayment = linkedPayment(state, application);
   const flagClear = !application.flag || application.flag.status === 'DISTINCT';
   const fundsAvailable = !!programme && (priorPayment?.applicationId === application.id || programmeWallet(state, programme).balancePence >= amountPence);
@@ -343,8 +357,8 @@ function checksFor(state: Store, application: StoredApplication): ReviewCheck[] 
     check('address', 'Address is in the incident area', withinArea(application.postcode, incident), `Postcode matches ${incident.postcodePrefix}.`, 'Address falls outside the support area.'),
     check('verification', 'Field officer verified the damage', factsMatchPolicy(application), 'A field officer confirmed flood damage on site.', 'The application needs a verified site visit.'),
     check('address-link', 'Applicant’s link to the address confirmed', verified?.linkConfirmed === 'YES', 'The applicant’s link was confirmed on site.', 'The field officer must confirm the address link.'),
-    check('duplicate', 'One claim per household for this incident', !duplicateClaim && flagClear && (!priorPayment || priorPayment.applicationId === application.id),
-      'The household check has passed.', 'Review the overlap or linked claim before approving.'),
+    check('duplicate', 'Household and applicant overlap check', !duplicateClaim && flagClear && (!priorPayment || priorPayment.applicationId === application.id),
+      'No active household duplicate or unresolved overlap.', 'Review the overlap or linked claim before approving.'),
     check('details', 'Application details complete', !Object.keys(validateApplication(incident, application)).length, 'All required information is recorded.', 'The application needs more information.'),
     check('policy-cap', 'Within the programme maximum', !!verified && amountPence > 0 && amountPence <= GRANT_POLICY.capPence,
       `The award is within the ${formatGBP(GRANT_POLICY.capPence)} cap.`, 'A verified amount is required.'),
@@ -453,7 +467,8 @@ export function approveApplication(applicationId: string, actorId: string) {
 
 function repeatResult(state: Store, application: StoredApplication, payment: Payment): PaymentResult {
   const programmeBalance = state.wallets.find(({ id }) => id === payment.sourceWalletId)?.balancePence ?? 0;
-  const walletBalance = state.wallets.find(({ id }) => id === payment.destinationWalletId)?.balancePence ?? 0;
+  const paidApplication = state.applications.find(({ id }) => id === payment.applicationId);
+  const walletBalance = paidApplication ? walletBalanceFor(state, paidApplication, payment) : payment.amountPence;
   return { application: applicationView(state, application), payment, alreadyIssued: true,
     programmeBeforePence: programmeBalance, programmeAfterPence: programmeBalance, walletBeforePence: walletBalance, walletAfterPence: walletBalance };
 }
@@ -479,10 +494,11 @@ function pay(applicationId: string, actorId: string, approveOnConfirm: boolean):
   if (!programme) throw new ServiceError('PROGRAMME_NOT_FOUND', 'The relief programme could not be found.');
   const source = programmeWallet(state, programme);
   if (source.balancePence < amountPence) throw new ServiceError('INSUFFICIENT_FUNDS', 'Insufficient programme funds.');
-  const walletId = applicantWalletId(application.applicantId);
+  const ownerId = walletOwnerFor(application);
+  const walletId = applicantWalletId(ownerId);
   let destination = state.wallets.find(({ id }) => id === walletId);
   if (!destination) {
-    destination = { id: walletId, ownerType: 'APPLICANT', ownerId: application.applicantId, balancePence: 0 };
+    destination = { id: walletId, ownerType: 'APPLICANT', ownerId, balancePence: 0 };
     state.wallets.push(destination);
   }
   const programmeBeforePence = source.balancePence;
@@ -513,11 +529,13 @@ function pay(applicationId: string, actorId: string, approveOnConfirm: boolean):
 export function approveAndPay(applicationId: string, actorId: string) { return pay(applicationId, actorId, true); }
 export function issuePayment(applicationId: string, actorId: string) { return pay(applicationId, actorId, false); }
 
-export function recordReceipt(applicationId: string, actorId: string, status: Exclude<ReceiptStatus, 'AWAITING'>, note = '') {
+export function recordReceipt(applicationId: string, actorId: string, status: Exclude<ReceiptStatus, 'AWAITING'>, note = '', surname?: string) {
   requireRole(actorId, 'APPLICANT');
   const state = readStore();
   const application = applicationIn(state, applicationId);
-  if (actorId !== application.applicantId) throw new ServiceError('APPLICATION_NOT_FOUND', 'This application could not be found.');
+  if (actorId !== application.applicantId || (walletOwnerFor(application) !== actorId && !surnameMatches(application, surname))) {
+    throw new ServiceError('APPLICATION_NOT_FOUND', 'This application could not be found.');
+  }
   const payment = state.payments.find((entry) => entry.applicationId === application.id);
   const receipt = payment ? state.receipts.find(({ paymentId }) => payment.id === paymentId) : undefined;
   if (!payment || !receipt) throw new ServiceError('PAYMENT_NOT_ISSUED', 'Receipt can be recorded once your simulated payment is issued.');

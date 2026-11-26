@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react';
-import { BadgeCheck, ChevronRight, CircleAlert, MapPin, X } from 'lucide-react';
+import { BadgeCheck, ChevronRight, CircleAlert, X } from 'lucide-react';
 import { divIcon } from 'leaflet';
 import { Circle, GeoJSON, MapContainer, Marker, Pane, ScaleControl, TileLayer } from 'react-leaflet';
 import type { GeoJsonObject } from 'geojson';
@@ -133,7 +133,7 @@ export function IncidentMap({ mode, incidents, openingBlock, onOpen, onClose, na
           <span className={`sf-badge sf-badge-${severity[selected.severityLevel].tone}`}><CircleAlert size={14} aria-hidden="true" />{selected.severityLabel}</span>
           <p>{selected.message}</p>
           {!applicant && <dl className="sf-detail-summary">
-            <div><dt>Estimated affected (demo estimate)</dt><dd>~{selected.estHouseholds} households · ~{selected.estPeople} people</dd></div>
+            <div><dt>Estimated impact</dt><dd>~{selected.estHouseholds} households · ~{selected.estPeople} people</dd></div>
             <div><dt>Applications so far</dt><dd>{selected.applicationCount ?? 0}</dd></div>
             <div><dt>Response</dt><dd>{status[selected.reliefStatus]}</dd></div>
           </dl>}
@@ -150,7 +150,6 @@ export function IncidentMap({ mode, incidents, openingBlock, onOpen, onClose, na
         </div>}
       </aside>
     </div>
-    <p className="sf-map-source"><MapPin size={14} aria-hidden="true" /> Fictional incidents in England. Warning levels follow Environment Agency terminology.</p>
     {dialog === 'open' && selected && <OpenResponse key={selected.id} record={selected} policy={policy} onOpen={(pounds) => { onOpen(selected.id, pounds); setDialog(null); setAnnouncement(`Relief is open for ${place(selected)}.`); }} onCancel={() => setDialog(null)} />}
     {dialog === 'close' && selected && <Modal title="Close applications?" onClose={() => setDialog(null)}>
       <div className="sf-dialog-body"><p>New applications for {place(selected)} will close. Submitted applications can still be reviewed and paid.</p>{error && <Message tone="error">{error}</Message>}</div>
@@ -176,7 +175,7 @@ function OpenResponse({ record, policy, onOpen, onCancel }: { record: MapInciden
       <div className="sf-dialog-body">
         <p>{place(record)} · {record.severityLabel}</p>
         <label className="sf-field">Programme budget (£)<input type="number" min={1000} max={100000} step={1} required value={budget} onChange={(event) => setBudget(event.target.value)} /></label>
-        <section><h3>Fictional grant policy</h3><dl className="sf-policy">{policy.map(({ label, value }) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></section>
+        <section><h3>Grant policy</h3><dl className="sf-policy">{policy.map(({ label, value }) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></section>
         <label className="sf-check"><input type="checkbox" required checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />I confirm this response is approved to open.</label>
         {error && <Message tone="error">{error}</Message>}
       </div>

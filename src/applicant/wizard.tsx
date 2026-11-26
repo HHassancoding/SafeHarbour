@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, CircleCheck } from 'lucide-react';
-import { APPLICANT_ID, GRANT_POLICY, SITUATIONS, estimateApplication, formatGBP as money, saveDraft, submitApplication, validateDraftStep, type ApplicationDraft, type ApplicationView, type Incident } from '../services';
+import { GRANT_POLICY, SITUATIONS, estimateApplication, formatGBP as money, saveDraft, ServiceError, submitApplication, validateDraftStep, type ApplicationDraft, type ApplicationView, type Incident } from '../services';
 import { Message, PageHeading } from '../ui/primitives';
 import { Estimate, ProgressTracker } from './summary';
 
@@ -10,7 +10,7 @@ const stepDescriptions = [
   'Tell us how flooding affected your household.',
   'Count the adults and dependent children in your household.',
   'A field officer will check your connection to the property.',
-  'Use fictional details in this demo.',
+  '',
   'Check your answers before sending the application.',
 ];
 
@@ -20,7 +20,7 @@ type Errors = Record<string, string>;
 
 function inputId(field: DraftField) { return `sf-apply-${field}`; }
 
-export function ApplicationWizard({ incident, initialDraft, navigate }: { incident: Incident; initialDraft: ApplicationDraft; navigate: Navigate }) {
+export function ApplicationWizard({ actorId, incident, initialDraft, navigate }: { actorId: string; incident: Incident; initialDraft: ApplicationDraft; navigate: Navigate }) {
   const [draft, setDraft] = useState(initialDraft);
   const [step, setStep] = useState(Math.max(1, Math.min(6, initialDraft.step ?? 1)));
   const [editing, setEditing] = useState(false);
@@ -43,7 +43,7 @@ export function ApplicationWizard({ incident, initialDraft, navigate }: { incide
   function persist(next: ApplicationDraft) {
     setDraft(next);
     try {
-      saveDraft(incident.id, APPLICANT_ID, next);
+      saveDraft(incident.id, actorId, next);
       setWarning('');
     } catch {
       setWarning('Draft progress could not be saved in this browser. Keep this tab open to continue.');
@@ -66,7 +66,12 @@ export function ApplicationWizard({ incident, initialDraft, navigate }: { incide
 
   function continueApplication(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const nextErrors = validateDraftStep(incident.id, draft, step);
+    let nextErrors: Errors;
+    try { nextErrors = validateDraftStep(incident.id, draft, step); }
+    catch (error) {
+      setSubmitError(error instanceof Error ? error.message : 'This application could not be checked. Try again.');
+      return;
+    }
     setErrors(nextErrors);
     setSubmitError('');
     const invalidFields = Object.keys(nextErrors);
@@ -80,9 +85,10 @@ export function ApplicationWizard({ incident, initialDraft, navigate }: { incide
       return;
     }
     try {
-      setSubmitted(submitApplication(incident.id, APPLICANT_ID, draft));
+      setSubmitted(submitApplication(incident.id, actorId, draft));
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : 'The application could not be submitted. Try again.');
+      if (error instanceof ServiceError && error.fields) setErrors(error.fields);
+      else setSubmitError(error instanceof Error ? error.message : 'The application could not be submitted. Try again.');
     }
   }
 
@@ -99,10 +105,10 @@ export function ApplicationWizard({ incident, initialDraft, navigate }: { incide
         </div>
         <form noValidate onSubmit={continueApplication}>
           <div key={step} className="sf-app-step-body sf-app-stack">
-            <div><h2 id="sf-app-step-heading" tabIndex={-1} ref={heading}>{steps[step - 1]}</h2><p className="sf-meta">{stepDescriptions[step - 1]}</p></div>
+            <div><h2 id="sf-app-step-heading" tabIndex={-1} ref={heading}>{steps[step - 1]}</h2>{stepDescriptions[step - 1] && <p className="sf-meta">{stepDescriptions[step - 1]}</p>}</div>
             {warning && <Message tone="error">{warning}</Message>}
             {submitError && <Message tone="error">{submitError}</Message>}
-            {unplacedErrors.length > 0 && <Message tone="error"><p>Review the sections with missing details.</p><ul className="sf-app-error-list">{unplacedErrors.map((message) => <li key={message}>{message}</li>)}</ul></Message>}
+            {unplacedErrors.length > 0 && <Message tone="error"><p>Check these details before submitting.</p><ul className="sf-app-error-list">{unplacedErrors.map((message) => <li key={message}>{message}</li>)}</ul></Message>}
             <StepFields step={step} incident={incident} draft={draft} errors={errors} change={change} edit={(next) => move(next, true)} />
           </div>
           <div className="sf-app-step-actions">
@@ -125,8 +131,8 @@ function StepFields({ step, incident, draft, errors, change, edit }: { step: num
   function fieldProps(field: DraftField) { return { id: inputId(field), 'aria-describedby': errors[field] ? `${inputId(field)}-error` : undefined, 'aria-invalid': errors[field] ? true : undefined, autoComplete: 'off' }; }
 
   if (step === 1) return <>
-    <Field field="postcode" label="Postcode" errors={errors}><input {...fieldProps('postcode')} autoCapitalize="characters" maxLength={8} placeholder={`${incident.postcodePrefix} 0ZZ`} value={draft.postcode} onChange={(event) => change('postcode', event.target.value)} required /></Field>
-    <Field field="addressLine1" label="Address line 1" errors={errors}><input {...fieldProps('addressLine1')} maxLength={110} placeholder="For example, 8 Demo Reach" value={draft.addressLine1} onChange={(event) => change('addressLine1', event.target.value)} required /></Field>
+    <Field field="postcode" label="Postcode" errors={errors}><input {...fieldProps('postcode')} autoCapitalize="characters" maxLength={12} placeholder={`${incident.postcodePrefix} 0ZZ`} value={draft.postcode} onChange={(event) => change('postcode', event.target.value)} required /></Field>
+    <Field field="addressLine1" label="Address line 1" errors={errors}><input {...fieldProps('addressLine1')} maxLength={160} placeholder="For example, 8 Riverside Road" value={draft.addressLine1} onChange={(event) => change('addressLine1', event.target.value)} required /></Field>
   </>;
 
   if (step === 2) return <>
@@ -138,7 +144,7 @@ function StepFields({ step, incident, draft, errors, change, edit }: { step: num
       <FieldError field="situationFlags" errors={errors} />
     </fieldset>
     <YesNo field="displacedDeclared" label="Are you currently displaced?" value={draft.displacedDeclared} errors={errors} change={(value) => change('displacedDeclared', value)} />
-    {draft.displacedDeclared === true && <Field field="currentLocation" label="Where are you staying now?" errors={errors}><input {...fieldProps('currentLocation')} maxLength={120} placeholder="For example, with relatives" value={draft.currentLocation} onChange={(event) => change('currentLocation', event.target.value)} required /></Field>}
+    {draft.displacedDeclared === true && <Field field="currentLocation" label="Where are you staying now?" errors={errors}><input {...fieldProps('currentLocation')} maxLength={160} placeholder="For example, with relatives" value={draft.currentLocation} onChange={(event) => change('currentLocation', event.target.value)} required /></Field>}
   </>;
 
   if (step === 3) return <div className="sf-app-fields-row">
@@ -156,8 +162,8 @@ function StepFields({ step, incident, draft, errors, change, edit }: { step: num
 
   if (step === 5) return <>
     <div className="sf-app-fields-row">
-      <Field field="fullName" label="Full name" errors={errors}><input {...fieldProps('fullName')} maxLength={90} placeholder="Amira Hassan" value={draft.fullName} onChange={(event) => change('fullName', event.target.value)} required /></Field>
-      <Field field="email" label="Contact email" errors={errors}><input {...fieldProps('email')} type="email" maxLength={160} placeholder="amira@safeharbor.example" value={draft.email} onChange={(event) => change('email', event.target.value)} required /></Field>
+      <Field field="fullName" label="Full name" errors={errors}><input {...fieldProps('fullName')} maxLength={100} value={draft.fullName} onChange={(event) => change('fullName', event.target.value)} required /></Field>
+      <Field field="email" label="Contact email" errors={errors}><input {...fieldProps('email')} type="email" maxLength={160} placeholder="name@example.com" value={draft.email} onChange={(event) => change('email', event.target.value)} required /></Field>
     </div>
     <Field field="notes" label="Anything else to tell us? (optional)" errors={errors}><textarea {...fieldProps('notes')} rows={3} maxLength={500} value={draft.notes} onChange={(event) => change('notes', event.target.value)} /><span className="sf-meta">{draft.notes.length} of 500 characters</span></Field>
     <fieldset className="sf-app-choice-group">
@@ -167,7 +173,6 @@ function StepFields({ step, incident, draft, errors, change, edit }: { step: num
       <label className="sf-app-choice"><input {...fieldProps('visitConsent')} type="checkbox" checked={draft.visitConsent} onChange={(event) => change('visitConsent', event.target.checked)} required />I understand a field officer may visit and check my details.</label>
       <FieldError field="visitConsent" errors={errors} />
     </fieldset>
-    <Message>If approved, your grant goes to a simulated wallet in this demo.</Message>
   </>;
 
   const sections = [
@@ -208,13 +213,16 @@ function Confirmation({ application, incident, navigate }: { application: Applic
     <div className="sf-app-confirm-layout">
       <section className="sf-panel sf-app-stack">
         <div className="sf-app-confirm-ref"><CircleCheck size={25} aria-hidden="true" /><div><p className="sf-meta">Application reference</p><strong>{application.reference}</strong></div></div>
-        <p>Keep this reference to track your application. A field officer will visit to confirm your details.</p>
+        <p>Keep this reference to track your application.</p>
+        {application.status === 'FLAGGED'
+          ? <Message><strong>Additional review needed.</strong> A reviewer will check your application before it can move forward.</Message>
+          : <p>A field officer will visit to confirm your details.</p>}
         <ProgressTracker application={application} />
         <div className="sf-actions"><button className="sf-button sf-primary" type="button" onClick={() => navigate('/track')}>Track my application</button><button className="sf-button sf-secondary" type="button" onClick={() => navigate('/')}>Back to flood map</button></div>
       </section>
       <Estimate estimate={application.estimate} dependentChildren={application.childrenDeclared} />
       <section className="sf-panel sf-app-stack sf-app-policy">
-        <h2>Demo grant policy</h2>
+        <h2>Grant policy</h2>
         <table><tbody>
           <tr><th scope="row">Base household support</th><td>{money(GRANT_POLICY.basePence)}</td></tr>
           <tr><th scope="row">Each dependent child</th><td>{money(GRANT_POLICY.perChildPence)}</td></tr>

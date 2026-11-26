@@ -22,11 +22,12 @@ export function ProgressTracker({ application }: { application: ApplicationView 
   if (application.status === 'SITE_VERIFIED' || application.verification) stage = 2;
   if (application.status === 'APPROVED' || application.payment) stage = 3;
   const finished = Boolean(application.payment);
+  const paused = ['FLAGGED', 'NEEDS_INFO', 'NOT_VERIFIED', 'REJECTED'].includes(application.status);
 
   return <ol className="sf-app-tracker" aria-label="Application progress">
     {stages.map((label, index) => {
       const done = index < stage || finished;
-      const current = !finished && index === stage;
+      const current = !finished && !paused && index === stage;
       return <li key={label} data-state={done ? 'done' : current ? 'current' : 'waiting'} aria-current={current ? 'step' : undefined}>
         <span className="sf-app-stage-icon" aria-hidden="true">{done ? <Check size={15} strokeWidth={2.6} /> : index + 1}</span>
         <span>{label}{done && <span className="sf-sr-only"> complete</span>}</span>

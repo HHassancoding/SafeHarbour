@@ -1,3 +1,5 @@
+import type { ClaimSignal } from './claim-screening.ts';
+
 export type Role = 'APPLICANT' | 'FIELD_OFFICER' | 'REVIEWER';
 
 export interface Actor {
@@ -147,10 +149,18 @@ export interface Receipt {
 
 export type FlagDecision = 'DISTINCT_HOUSEHOLDS' | 'LINKED_DUPLICATE' | 'MORE_INFORMATION';
 
+export interface OverlapMatch {
+  applicationId: string;
+  reference: string;
+  incidentId: string;
+  signals: ClaimSignal[];
+}
+
 export interface OverlapFlag {
   reason: string;
   matchedApplicationId: string;
   matchedReference: string;
+  matches?: OverlapMatch[];
   status: 'UNRESOLVED' | 'DISTINCT' | 'DUPLICATE';
   decision: FlagDecision | null;
   decisionNote: string | null;

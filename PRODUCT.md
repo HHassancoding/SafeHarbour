@@ -8,7 +8,7 @@ web
 
 ## Users
 
-- Reviewers at Relief Charity (demo) open responses, review applications, issue simulated payments and reconcile the programme.
+- Reviewers open responses, review applications, issue simulated payments and reconcile the programme.
 - Field officers compare submitted details with site findings and verify the facts used to calculate awards.
 - Applicants in England find an open response, apply for support, track the decision and confirm receipt.
 
@@ -18,7 +18,7 @@ SafeHarbor connects a modelled flood warning to a relief response, verified gran
 
 ## Capabilities and constraints
 
-The browser stores the fictional records locally. The one-applicant demo uses fixed roles. Relief opening follows the modelled warning level. Site verification and reviewer approval are separate decisions. Household and payment safeguards preserve one payment per incident. The build manual specifies the fictional rules and seed records.
+The browser stores records locally. Staff can rehearse with named applicant profiles or a guest applicant. Relief opening follows the modelled warning level and applications must match the selected incident’s postcode area. Site verification and reviewer approval are separate decisions. Repeated claims at the same household are blocked for that incident, and matching applicant details across applications are sent to a reviewer. Payments are simulated.
 
 ## Accessibility and inclusion
 

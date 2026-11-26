@@ -1,12 +1,21 @@
 import { calculateVerifiedGrant, estimateApplication, formatGBP, GRANT_POLICY, ServiceError } from './policy.ts';
+import { screenClaim, type ClaimSignal } from './claim-screening.ts';
 import type { Actor, Application, ApplicationDraft, Approval, AuditEvent, Incident, LedgerEntry, OverlapFlag, Payment, Programme, Receipt, SiteVerification, Wallet } from './types.ts';
 
-export const APPLICANT_ID = 'applicant-01';
+export const GUEST_APPLICANT_ID = 'applicant-01';
+export const APPLICANT_ID = GUEST_APPLICANT_ID;
 export const FIELD_OFFICER_ID = 'field-officer-01';
 export const REVIEWER_ID = 'reviewer-01';
 
+export const applicantProfiles = Object.freeze([
+  Object.freeze({ id: 'applicant-james', name: 'James May', email: 'james@safeharbor.example' }),
+  Object.freeze({ id: 'applicant-daniel', name: 'Daniel Reed', email: 'daniel@safeharbor.example' }),
+  Object.freeze({ id: 'applicant-priya', name: 'Priya Shah', email: 'priya@safeharbor.example' }),
+]);
+
 export const actors: readonly Actor[] = Object.freeze([
-  Object.freeze({ id: APPLICANT_ID, name: 'Amira Hassan (demo)', role: 'APPLICANT' }),
+  Object.freeze({ id: APPLICANT_ID, name: 'Guest applicant', role: 'APPLICANT' }),
+  ...applicantProfiles.map(({ id, name }) => Object.freeze({ id, name, role: 'APPLICANT' as const })),
   Object.freeze({ id: FIELD_OFFICER_ID, name: 'Field Officer 01', role: 'FIELD_OFFICER' }),
   Object.freeze({ id: REVIEWER_ID, name: 'Reviewer 01', role: 'REVIEWER' }),
 ]);
@@ -18,8 +27,15 @@ const EMPTY_DRAFT: ApplicationDraft = {
   notes: '', truthful: false, visitConsent: false, step: 1,
 };
 
-export function defaultDraft(): ApplicationDraft {
-  return { ...EMPTY_DRAFT, situationFlags: [] };
+export function defaultDraft(actorId: string): ApplicationDraft {
+  const profile = applicantProfiles.find(({ id }) => id === actorId);
+  return { ...EMPTY_DRAFT, situationFlags: [], fullName: profile?.name ?? '', email: profile?.email ?? '' };
+}
+
+export function canonicalApplicantId(id: string) {
+  if (id === 'demo-daniel') return 'applicant-daniel';
+  if (id === 'demo-priya') return 'applicant-priya';
+  return id;
 }
 
 export function householdKey(address: string, postcode: string) {
@@ -75,13 +91,18 @@ const programmeId = 'PROGRAMME-GL20';
 const donorWallet = `WALLET-${programmeId}`;
 const approvedAt = '2026-11-25T11:45:00.000Z';
 
-export function applicantWalletId(applicantId: string) { return `WALLET-${applicantId}`; }
+export function applicantWalletId(applicantId: string) {
+  // Keep the stored wallet IDs for the original profiles and their ledger records.
+  if (applicantId === 'applicant-daniel') return 'WALLET-demo-daniel';
+  if (applicantId === 'applicant-priya') return 'WALLET-demo-priya';
+  return `WALLET-${applicantId}`;
+}
 
 function seedStore(): Store {
   const draft: Omit<ApplicationDraft, 'step'> = {
     addressLine1: '14 Mill Lane', postcode: 'GL20 5ZZ', situationFlags: ['WATER_ENTERED'],
     displacedDeclared: false, currentLocation: '', adultsDeclared: 2, childrenDeclared: 1,
-    livesAtAddress: true, linkNote: '', fullName: 'Daniel Reed (demo)', email: 'daniel@safeharbor.example',
+    livesAtAddress: true, linkNote: '', fullName: 'Daniel Reed', email: 'daniel@safeharbor.example',
     notes: '', truthful: true, visitConsent: true,
   };
   const facts = { damageLevel: 'PARTIAL', linkConfirmed: 'YES', adultsVerified: 2, childrenVerified: 1, displacedVerified: false, notes: '' } as const;
@@ -91,17 +112,17 @@ function seedStore(): Store {
     verifiedAt: '2026-11-25T11:30:00.000Z', verifiedAmountPence: breakdown.amountPence, breakdown,
   };
   const daniel: StoredApplication = {
-    ...draft, id: 'APP-1000', reference: 'APP-1000', incidentId: 'INC-GL20', applicantId: 'demo-daniel',
+    ...draft, id: 'APP-1000', reference: 'APP-1000', incidentId: 'INC-GL20', applicantId: 'applicant-daniel',
     householdKey: householdKey(draft.addressLine1, draft.postcode), estimatePence: estimateApplication(draft).amountPence,
     status: 'PAID', reason: null, createdAt: '2026-11-25T10:02:00.000Z', verification, flag: null,
     approval: { approvedBy: REVIEWER_ID, approvedAt, verificationId: verification.id, amountPence: breakdown.amountPence, policyVersion: GRANT_POLICY.version },
   };
   const priya: StoredApplication = {
-    ...draft, addressLine1: '14 Mill Lane Flat 2', fullName: 'Priya Shah (demo)', email: 'priya@safeharbor.example',
-    id: 'APP-1001', reference: 'APP-1001', incidentId: 'INC-GL20', applicantId: 'demo-priya',
+    ...draft, addressLine1: '14 Mill Lane Flat 2', fullName: 'Priya Shah', email: 'priya@safeharbor.example',
+    id: 'APP-1001', reference: 'APP-1001', incidentId: 'INC-GL20', applicantId: 'applicant-priya',
     householdKey: householdKey('14 Mill Lane Flat 2', draft.postcode), estimatePence: estimateApplication(draft).amountPence,
     status: 'FLAGGED', reason: null, createdAt: '2026-11-25T10:08:00.000Z', verification: null, approval: null,
-    flag: newFlag(daniel),
+    flag: newClaimFlag([{ application: daniel, signals: ['PROPERTY_ADDRESS'] }]),
   };
   const payment: Payment = {
     id: 'PAY-2000', applicationId: daniel.id, incidentId: daniel.incidentId, householdKey: daniel.householdKey,
@@ -135,20 +156,46 @@ function seedStore(): Store {
   return state;
 }
 
-export function newFlag(matched: StoredApplication): OverlapFlag {
+const signalLabels: Record<ClaimSignal, string> = {
+  APPLICANT_NAME: 'applicant name', CONTACT_EMAIL: 'contact email', PROPERTY_ADDRESS: 'property address',
+};
+
+export function newClaimFlag(matches: { application: StoredApplication; signals: ClaimSignal[] }[]): OverlapFlag | null {
+  const [first] = matches;
+  if (!first) return null;
+  const signals = [...new Set(matches.flatMap((match) => match.signals))];
   return {
-    reason: `Possible overlap: same postcode and house number as ${matched.reference}.`,
-    matchedApplicationId: matched.id, matchedReference: matched.reference, status: 'UNRESOLVED',
+    reason: `Possible overlap: matching ${signals.map((signal) => signalLabels[signal]).join(', ')}. Review the related ${matches.length === 1 ? 'claim' : 'claims'} before approving.`,
+    matchedApplicationId: first.application.id, matchedReference: first.application.reference, status: 'UNRESOLVED',
+    matches: matches.map(({ application, signals }) => ({ applicationId: application.id, reference: application.reference, incidentId: application.incidentId, signals })),
     decision: null, decisionNote: null, decidedBy: null, decidedAt: null,
   };
+}
+
+function screenExistingClaims(state: Store) {
+  const paid = new Set(state.payments.map(({ applicationId }) => applicationId));
+  const earlier: StoredApplication[] = [];
+  for (const application of state.applications) {
+    if (!application.flag && !paid.has(application.id) && ['AWAITING_VISIT', 'SITE_VERIFIED', 'APPROVED'].includes(application.status)) {
+      const evidence = screenClaim(application, earlier, paid);
+      const flag = newClaimFlag(evidence.matches);
+      if (flag) {
+        application.flag = flag;
+        application.status = 'FLAGGED';
+        application.approval = null;
+        addAudit(state, { incidentId: application.incidentId, applicationId: application.id, actorId: 'workspace',
+          type: 'OVERLAP_FLAGGED', description: 'Potential overlap flagged', details: { matches: flag.matches }, createdAt: application.createdAt });
+      }
+    }
+    earlier.push(application);
+  }
 }
 
 type AuditInput = Omit<AuditEvent, 'id' | 'actorName' | 'applicationId' | 'createdAt' | 'details'> & Partial<Pick<AuditEvent, 'applicationId' | 'createdAt' | 'details'>>;
 
 export function addAudit(state: Store, entry: AuditInput) {
-  const actorName = actors.find((actor) => actor.id === entry.actorId)?.name
-    ?? state.applications.find((application) => application.applicantId === entry.actorId)?.fullName
-    ?? 'SafeHarbor';
+  const application = state.applications.find(({ id, applicantId }) => id === entry.applicationId && applicantId === entry.actorId);
+  const actorName = application?.fullName ?? actors.find(({ id }) => id === entry.actorId)?.name ?? 'SafeHarbor';
   state.audit.push({
     id: `EVENT-${state.audit.length + 1}`, applicationId: null, details: {}, createdAt: new Date().toISOString(),
     ...entry, actorName,
@@ -167,9 +214,24 @@ let memory: string | null = null;
 export function readStore(): Store {
   try {
     const value = typeof window === 'undefined' ? memory : window.localStorage.getItem(DEMO_STORAGE_KEY);
-    return value ? JSON.parse(value) as Store : seedStore();
+    if (!value) return seedStore();
+    const state = JSON.parse(value) as Store;
+    // Normalise the original seed profile display fields without changing claim, payment or ledger references.
+    for (const application of state.applications) {
+      application.applicantId = canonicalApplicantId(application.applicantId);
+      if (application.id === 'APP-1000' && application.fullName === 'Daniel Reed (demo)') application.fullName = 'Daniel Reed';
+      if (application.id === 'APP-1001' && application.fullName === 'Priya Shah (demo)') application.fullName = 'Priya Shah';
+    }
+    for (const wallet of state.wallets) wallet.ownerId = canonicalApplicantId(wallet.ownerId);
+    for (const event of state.audit) {
+      const owner = canonicalApplicantId(event.actorId);
+      const application = state.applications.find(({ id, applicantId }) => id === event.applicationId && applicantId === owner);
+      if (application) event.actorName = application.fullName;
+    }
+    screenExistingClaims(state);
+    return state;
   } catch {
-    throw new ServiceError('DEMO_DATA_UNAVAILABLE', 'Could not read your saved demo data. Check browser storage or reset the demo.');
+    throw new ServiceError('DEMO_DATA_UNAVAILABLE', 'Could not read your saved workspace data. Check browser storage or reset the workspace.');
   }
 }
 

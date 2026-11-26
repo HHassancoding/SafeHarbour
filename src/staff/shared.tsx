@@ -12,7 +12,7 @@ const statusLabels: Record<string, { label: string; tone?: string }> = {
   APPROVED: { label: 'Approved', tone: 'success' },
   PAID: { label: 'Paid', tone: 'success' },
   RECEIPT_CONFIRMED: { label: 'Receipt confirmed', tone: 'success' },
-  REJECTED: { label: 'Rejected', tone: 'error' },
+  REJECTED: { label: 'Declined', tone: 'error' },
 };
 
 const formatter = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -23,7 +23,7 @@ export function actorLabel(actorId: string, applicantName?: string) {
   if (actorId === FIELD_OFFICER_ID) return 'Field Officer 01';
   if (actorId === REVIEWER_ID) return 'Reviewer 01';
   if (actorId === APPLICANT_ID) return applicantName ?? 'Applicant';
-  return applicantName ?? 'Demo record';
+  return applicantName ?? 'Applicant';
 }
 
 export function ApplicationStatus({ status }: { status: ApplicationView['status'] }) {

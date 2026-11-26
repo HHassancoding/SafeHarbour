@@ -47,7 +47,7 @@ function ApplicationQueue({ page, incidentId }: WorkspaceProps) {
 
   return <div className="sf-staff">
     <PageHeading title={field ? 'Site visits' : 'Review applications'} action={<IncidentFilter incidents={incidents} value={incident} onChange={setIncident} />}>
-      {field ? 'Applications awaiting a site visit, oldest first.' : 'Check verified facts, review overlaps and issue simulated support.'}
+      {field ? 'Applications awaiting a site visit, oldest first.' : 'Check verified facts and review overlaps before issuing support.'}
     </PageHeading>
     {!field && <div className="staff-filters" role="group" aria-label="Application filters">
       {reviewTabs.map(({ id, label, matches }) => <button key={id} type="button" aria-pressed={tab === id} onClick={() => setTab(id)}>
@@ -110,9 +110,9 @@ function Dashboard({ incidentId, navigate }: WorkspaceProps) {
     <PageHeading title="Programme dashboard" action={<IncidentFilter incidents={incidents} value={active} onChange={(value) => navigate(`/dashboard/${value}`)} all={false} />}>
       {incident.name} · {programme?.name ?? 'No active programme'}
     </PageHeading>
-    {programme && <section className="staff-funding" aria-label="Simulated programme funding">
+    {programme && <section className="staff-funding" aria-label="Programme funding">
       <div><h2>Remaining budget</h2><strong>{formatGBP(dashboard.remainingPence)}</strong></div>
-      <div><p>Programme allocation</p><strong>{formatGBP(dashboard.budgetPence)}</strong><small>Simulated GBP</small></div>
+      <div><p>Programme allocation</p><strong>{formatGBP(dashboard.budgetPence)}</strong></div>
     </section>}
     <section className="sf-panel staff-overview" aria-labelledby="staff-dashboard-totals">
       <h2 id="staff-dashboard-totals">Application totals</h2>

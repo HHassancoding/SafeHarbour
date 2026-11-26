@@ -63,6 +63,8 @@
 .staff-flag .staff-section-heading { width: 100%; }
 .staff-flag .staff-icon-title svg { color: var(--sf-warning); }
 .staff-flag p, .staff-comparison td { overflow-wrap: anywhere; }
+.staff-related-claims { display: grid; gap: 8px; width: 100%; margin: 0; padding: 0; list-style: none; }
+.staff-related-claims li { border-top: 1px solid #e6dbb6; padding-top: 8px; }
 .staff-comparison { width: 100%; table-layout: fixed; text-align: left; border-collapse: collapse; margin: 11px 0 0; }
 .staff-comparison th, .staff-comparison td { width: 33.333%; padding: 8px 6px; vertical-align: top; border-bottom: 1px solid var(--sf-line); }
 .staff-comparison th:first-child { width: 27%; }

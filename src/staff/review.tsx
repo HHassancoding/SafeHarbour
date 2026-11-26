@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Banknote, Check, ChevronRight, CircleAlert, ClipboardCheck, History, ShieldCheck, X } from 'lucide-react';
-import { approveAndPay, formatGBP, getDashboard, getIncident, getTimeline, REVIEWER_ID, resolveFlag, reviewApplication, reviewChecks, SITUATIONS,
-  type ApplicationView, type PaymentResult } from '../services';
+import { approveAndPay, formatGBP, getApplication, getDashboard, getIncident, getTimeline, REVIEWER_ID, resolveFlag, reviewApplication, reviewChecks, SITUATIONS,
+  type ApplicationView, type OverlapFlag, type PaymentResult } from '../services';
 import { Message, Modal } from '../ui/primitives';
 import { actorLabel, ApplicationHeading, damageLabels, dateLabel, GrantItems, linkLabels, yesNo, Timeline } from './shared';
 
@@ -58,7 +58,7 @@ export function ReviewForm({ application, navigate }: { application: Application
       setNotice(flagDecision === 'MORE_INFORMATION' ? 'Note saved. The application remains flagged.' : 'Overlap decision recorded.');
     } else {
       setRecord(reviewApplication(record.id, REVIEWER_ID, decision, reason));
-      setNotice(decision === 'REJECTED' ? 'Application rejected. The applicant can see the reason.' : 'Information requested. The applicant can see the reason.');
+      setNotice(decision === 'REJECTED' ? 'Application declined. The applicant can see the reason.' : 'Information requested. The applicant can see the reason.');
     }
     setAction(null);
     setError('');
@@ -72,21 +72,21 @@ export function ReviewForm({ application, navigate }: { application: Application
     {record.receipt?.status === 'PROBLEM_REPORTED' && <section className="staff-receipt-problem" aria-labelledby="staff-receipt-problem-heading">
       <CircleAlert size={20} aria-hidden="true" /><div><h2 id="staff-receipt-problem-heading">Receipt problem</h2><p>{record.receipt.note}</p></div>
     </section>}
-    {record.reason && <Message><strong>{record.status === 'REJECTED' ? 'Rejection reason' : 'Latest message'}.</strong> {record.reason}</Message>}
+    {record.reason && <Message tone={record.status === 'REJECTED' ? 'error' : 'info'}><strong>{record.status === 'REJECTED' ? 'Reason for decision' : 'Latest message'}.</strong> {record.reason}</Message>}
     <div className="staff-review-layout">
       <div className="sf-grid">
         {record.flag && <section className="sf-panel staff-flag" aria-labelledby="staff-flag-heading">
-          <div className="staff-section-heading"><h2 id="staff-flag-heading" className="staff-icon-title"><CircleAlert size={20} aria-hidden="true" /> Possible household overlap</h2>
+          <div className="staff-section-heading"><h2 id="staff-flag-heading" className="staff-icon-title"><CircleAlert size={20} aria-hidden="true" /> Possible claim overlap</h2>
             <span className={`sf-badge ${record.flag.status === 'UNRESOLVED' ? 'sf-badge-alert' : 'sf-badge-success'}`}>{record.flag.status === 'UNRESOLVED' ? 'Needs review' : record.flag.status === 'DUPLICATE' ? 'Linked to original' : 'Resolved'}</span></div>
           <p>{record.flag.reason}</p>
-          <a href={`#/review/${record.flag.matchedApplicationId}`}>Open {record.flag.matchedReference}</a>
+          <RelatedClaims flag={record.flag} />
           {record.flag.decisionNote && <p className="sf-meta">Review note · {record.flag.decisionNote}</p>}
           {record.flag.status === 'UNRESOLVED' && canDecide && <button type="button" className="sf-button sf-secondary" onClick={() => setAction('flag')}>Resolve flag</button>}
         </section>}
         <FactsComparison application={record} />
         <section className="sf-panel staff-check-panel" aria-labelledby="staff-review-checks">
           <div className="staff-section-heading"><h2 id="staff-review-checks" className="staff-icon-title"><ShieldCheck size={20} aria-hidden="true" /> Application checks</h2>
-            {checks.length > 0 && <span className={`sf-badge ${ruleFailure ? 'sf-badge-alert' : 'sf-badge-success'}`}>{ruleFailure ? 'Checks outstanding' : 'All checks passed'}</span>}</div>
+            {checks.length > 0 && <span className={`sf-badge ${record.status === 'REJECTED' ? 'sf-badge-error' : ruleFailure ? 'sf-badge-alert' : 'sf-badge-success'}`}>{record.status === 'REJECTED' ? 'Application closed' : ruleFailure ? 'Checks outstanding' : 'All checks passed'}</span>}</div>
           <ul className="staff-checks">{checks.map((check) => <li key={check.id}>
             <span className={`staff-check-icon ${check.passed ? 'pass' : 'fail'}`}>{check.passed ? <Check size={15} aria-hidden="true" /> : <X size={15} aria-hidden="true" />}</span>
             <div><strong>{check.label}</strong>{check.detail && <p className="sf-meta">{check.detail}</p>}</div>
@@ -95,8 +95,7 @@ export function ReviewForm({ application, navigate }: { application: Application
         </section>
       </div>
       <section className="sf-panel staff-award" aria-labelledby="staff-award-heading">
-        <div><h2 id="staff-award-heading" className="staff-icon-title"><Banknote size={21} aria-hidden="true" /> {record.payment ? 'Payment issued' : 'Verified support'}</h2>
-          <p className="sf-meta">{programme.programme?.policyVersion ?? 'Fictional grant policy'}</p></div>
+        <div><h2 id="staff-award-heading" className="staff-icon-title"><Banknote size={21} aria-hidden="true" /> {record.payment ? 'Payment issued' : 'Verified support'}</h2></div>
         {verification && <div className="staff-award-amount" data-staff-verified-amount>{formatGBP(verification.verifiedAmountPence)}</div>}
         {verification ? <GrantItems grant={verification.breakdown} /> : <p className="sf-meta">The field officer’s findings determine the verified amount.</p>}
         {record.payment && <div className="staff-payment-result">
@@ -158,6 +157,30 @@ function FactsComparison({ application }: { application: ApplicationView }) {
   </section>;
 }
 
+const signalLabels = {
+  APPLICANT_NAME: 'Matching full name',
+  CONTACT_EMAIL: 'Matching contact email',
+  PROPERTY_ADDRESS: 'Matching postcode and property number',
+};
+
+function RelatedClaims({ flag }: { flag: OverlapFlag }) {
+  const matches = flag.matches?.length ? flag.matches : [{ applicationId: flag.matchedApplicationId, reference: flag.matchedReference, signals: [] }];
+  return <ul className="staff-related-claims" aria-label="Related applications">{matches.map(({ applicationId, reference, signals }) =>
+    <li key={applicationId}><RelatedClaim id={applicationId} reference={reference} />{signals.length > 0 && <p className="sf-meta">{signals.map((signal) => signalLabels[signal]).join(' · ')}</p>}</li>
+  )}</ul>;
+}
+
+function RelatedClaim({ id, reference }: { id: string; reference: string }) {
+  let details: string | undefined;
+  try {
+    const match = getApplication(id, REVIEWER_ID);
+    details = `${getIncident(match.incidentId).name} · ${match.addressLine1}, ${match.postcode}`;
+  } catch {
+    // The stored reference is still useful if the details cannot be loaded.
+  }
+  return <div><a href={`#/review/${id}`}>Open {reference}</a>{details && <p className="sf-meta">{details}</p>}</div>;
+}
+
 function ReviewDialog({ action, application, postcodePrefix, balance, onClose, onSubmit }: {
   action: ReviewAction; application: ApplicationView; postcodePrefix: string; balance: number; onClose: () => void;
   onSubmit: (action: ReviewAction, reason: string, decision: FlagDecision | '') => void;
@@ -176,7 +199,8 @@ function ReviewDialog({ action, application, postcodePrefix, balance, onClose, o
     <div className="sf-dialog-body">
       {pay ? <p>Pay <strong>{formatGBP(application.verification?.verifiedAmountPence ?? 0)}</strong> to {application.fullName}’s simulated wallet from the {postcodePrefix} programme? The current programme balance is <strong>{formatGBP(balance)}</strong>.</p>
         : <>
-          {action === 'flag' && <><p className="sf-meta">{application.flag?.reason}</p><label className="sf-field"><span>Decision</span><select required value={decision} onChange={(event) => setDecision(event.target.value as FlagDecision | '')}>
+          {action === 'REJECTED' && <p>This closes the application and prevents payment. The applicant will see the reason you enter.</p>}
+          {action === 'flag' && <><p className="sf-meta">{application.flag?.reason}</p>{(application.flag?.matches?.length ?? 0) > 1 && <p>Review all related applications before clearing the hold.</p>}<label className="sf-field"><span>Decision</span><select required value={decision} onChange={(event) => setDecision(event.target.value as FlagDecision | '')}>
             <option value="">Choose a decision</option>{Object.entries(decisions).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select></label></>}
           <label className="sf-field"><span>{action === 'flag' ? 'Decision note' : 'Reason for the applicant'}</span><textarea required rows={4} maxLength={500} value={reason} onChange={(event) => setReason(event.target.value)} /></label>
