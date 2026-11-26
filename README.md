@@ -1,6 +1,6 @@
-# SafeHarbor
+# Safe Harbor
 
-SafeHarbor brings together flood-relief applications, site visits, decisions and simulated payments in one workspace.
+SafeHarbor brings together flood relief applications, site visits, decisions and simulated payments in one workspace.
 
 ## Run locally
 
