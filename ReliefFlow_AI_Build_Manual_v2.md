@@ -1,4 +1,4 @@
-# ReliefFlow: Build Manual and User Flow (for an AI coding assistant)
+# SafeHarbour: Build Manual and User Flow (for an AI coding assistant)
 
 Version 2. Read this whole document before writing code. Build exactly what it describes. Where something is ambiguous, use the default in Section 16 instead of inventing features. Only stop to ask if you are genuinely blocked.
 
@@ -6,7 +6,7 @@ Version 2. Read this whole document before writing code. Build exactly what it d
 
 ## 1. What you are building
 
-**ReliefFlow** is a prototype website for a hackathon (FIS Digital Assets Hackathon, Challenge 3: Public Value and Accountability Networks). It sits between a relief charity (for example, one like the British Red Cross) and people affected by serious flooding in England.
+**SafeHarbour** is a prototype website for a hackathon (FIS Digital Assets Hackathon, Challenge 3: Public Value and Accountability Networks). It sits between a relief charity (for example, one like the British Red Cross) and people affected by serious flooding in England.
 
 The site does this:
 
